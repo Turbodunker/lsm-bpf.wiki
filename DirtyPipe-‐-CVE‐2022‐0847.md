@@ -169,6 +169,22 @@ int BPF_PROG(patch_dirtypipe, struct file *file, int mask)
        0.000000000 seconds user
        0.080513000 seconds sys
 
+### Impact of large values map
+ root@ubuntu:/home/mblom# wc -l /sys/fs/bpf/values
+ 9016 /sys/fs/bpf/values
+ root@ubuntu:/home/mblom# perf stat -d ./bench
+ success!
+ Performance counter stats for './bench':
+
+             94.09 msec task-clock                #    0.987 CPUs utilized          
+                 2      context-switches          #   21.256 /sec                   
+                 0      cpu-migrations            #    0.000 /sec                   
+                55      page-faults               #  584.540 /sec                                                                
+                 0      L1-dcache-loads           #    0.000 /sec                   
+                 0      L1-dcache-load-misses     #    0.00% of all L1-dcache accesses                                           
+       0.095330525 seconds time elapsed
+       0.003816000 seconds user
+       0.091599000 seconds sys
 
 
 
