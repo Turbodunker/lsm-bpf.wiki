@@ -11,27 +11,9 @@ I thought of a solution that checks for the PIPE_BUF_FLAG_CAN_MERGE on at least 
 
 A long time was spent wondering why the pipe passed to the splice call in the poc did not have the flag set. Later I found out that because the pipe is empty at the time the file_permission hook is triggered, there are no active buffers, and therefore the flag is not set. Since there is no lsm hook for checking context after the syscall(there is an annoying trend of lsm hooks only being set at the start of a given operation, but not right after it's completed...), I had to use a tracepoint function for sys_exit_splice. At this point, the pipe has 1 byte in it, so one buffer is active with the flag set. I had to use two maps: values(pid, pipe) and blockme(pid, pid). The first map is updated at the end of file_permission hook in the case of a splice syscall. We record the pid(should probably use tgid instead of pid, so one cannot fork to a new process id after the splice syscall), and return 0. Then when the syscall is about to exit, we lookup the pid and retrieve the pointer to the pipe and check the first buffers flags. If this is CAN_MERGE, then we put the pid in the blockme map. The next time file_permission hook is triggered we check(in fact we always check this as the first part of file_permission hook), if the this tasks pid is in the blockme map. We remove the pid from the map and block the operation. Unfortunatly this does not print a message "operation not permitted" to user-space, I have no clue why. The follow is the code 
 ```c
-struct {
- __uint(type, BPF_MAP_TYPE_HASH);
- __uint(max_entries, MAX_ENTRIES);
- __type(key, unsigned int);
- __type(value, unsigned long);
- __uint(pinning, LIBBPF_PIN_BY_NAME);
-} values SEC(".maps");
-
-struct {
- __uint(type, BPF_MAP_TYPE_HASH);
- __uint(max_entries, MAX_ENTRIES);
- __type(key, unsigned int);
- __type(value, unsigned int);
-} blockme SEC(".maps");
-
-
-
 SEC("tracepoint/syscalls/sys_exit_splice")
 int trace_splice_exit(struct trace_event_raw_sys_exit *ctx){
 	unsigned int pid = bpf_get_current_pid_tgid() >> 32; 
-	bpf_printk("FILE in sys_exit_splice from %u", pid);
 	struct pipe_inode_info **pipe_ptr = bpf_map_lookup_elem(&values, &pid);
 	if (!pipe_ptr || !*pipe_ptr) {
 	    bpf_printk("FILE no pipe_inode_info pointer");
@@ -39,19 +21,11 @@ int trace_splice_exit(struct trace_event_raw_sys_exit *ctx){
 	}
 	
 	struct pipe_inode_info *pipe = *pipe_ptr;
-	unsigned int head = BPF_CORE_READ(pipe, head);
-	unsigned int tail = BPF_CORE_READ(pipe, tail);
-	unsigned int ring_size = BPF_CORE_READ(pipe, ring_size);
-	bpf_printk("FILE head: %u", head);
-	bpf_printk("FILE tail: %u", tail);
-	bpf_printk("FILE ring: %u", ring_size);
 	unsigned int flags = BPF_CORE_READ(pipe, bufs, flags);
-	bpf_printk("FILE flags: %u", flags);
 	if(flags & PIPE_BUF_FLAG_CAN_MERGE){
 		bpf_printk("FILE CAN_MERGE FLAG FOUND, BLOCKING NEXT READ/WRITE OP");
 		bpf_map_update_elem(&blockme, &pid, &pid, BPF_ANY);
 	}
-	
 	return 0;
 }
 
@@ -140,6 +114,7 @@ int BPF_PROG(patch_dirtypipe, struct file *file, int mask)
 }
 
 char LICENSE[] SEC("license") = "GPL";
+
 
 ```
 
