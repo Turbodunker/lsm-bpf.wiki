@@ -1,4 +1,96 @@
-# Notes
-flag defined in /include/linux/[pipe_fs_i.h](https://elixir.bootlin.com/linux/v6.8/source/include/linux/pipe_fs_i.h)
-since the flag is only set when the buffers are full, attempt to pull the flag when the pipe is opened for a splice syscall.
-If that flag is set then we block
+# CVE-2022-0847 - Dirtypipe
+[Write-up by Max Kellerman](https://dirtypipe.cm4all.com/)
+
+Some notes on the process:
+Took a while to get a vulnerable kernel working, with necesarry CONFIG parameters set and also supported necessary BPF functionality.
+Landed on 5.15.24, one patch before the vulnerability was patched for 5.15.
+Initial test was quite straight forward. Just block the syscall. The system was surprisingly stable, however this didn't seem very interesting and also overly restrictive. 
+Other continuously running processes, like XOrg, uses splice occasionally, but those calls do not trigger the file_permission hook, however any user-space applications that want to use splice will be blocked. 
+
+I thought of a solution that checks for the PIPE_BUF_FLAG_CAN_MERGE on at least one of the pipe buffers would both make the patch less restrictive, and enable me to show off more of LSM BPF what can do. 
+
+A long time was spent wondering why the pipe passed to the splice call in the poc did not have the flag set. Later I found out that because the pipe is empty at the time the file_permission hook is triggered, there are no active buffers, and therefore the flag is not set. Since there is no lsm hook for checking context after the syscall(there is an annoying trend of lsm hooks only being set at the start of a given operation, but not right after it's completed...), I had to use a tracepoint function for sys_exit_splice. At this point, the pipe has 1 byte in it, so one buffer is active with the flag set. I had to use two maps: values(pid, pipe) and blockme(pid, pid). The first map is updated at the end of file_permission hook in the case of a splice syscall. We record the pid(should probably use tgid instead of pid, so one cannot fork to a new process id after the splice syscall), and return 0. Then when the syscall is about to exit, we lookup the pid and retrieve the pointer to the pipe and check the first buffers flags. If this is CAN_MERGE, then we put the pid in the blockme map. The next time file_permission hook is triggered we check(in fact we always check this as the first part of file_permission hook), if the this tasks pid is in the blockme map. We remove the pid from the map and block the operation. Unfortunatly this does not print a message "operation not permitted" to user-space, I have no clue why. The follow is the code 
+```c
+SEC("tracepoint/syscalls/sys_exit_splice")
+int trace_splice_exit(struct trace_event_raw_sys_exit *ctx){
+
+        // get process id (should be thread group id)
+	unsigned int pid = bpf_get_current_pid_tgid() >> 32; 
+	
+        // lookup returns a pointer, so double pointer... there may be an easier way, but this works
+	struct pipe_inode_info **pipe_ptr = bpf_map_lookup_elem(&values, &pid);
+	if (!pipe_ptr || !*pipe_ptr) {
+	    bpf_printk("FILE no pipe_inode_info pointer");
+	    return 0;
+	}
+	struct pipe_inode_info *pipe = *pipe_ptr;
+
+        // check only the flags of the first buffer. It's possible to check for each buffer
+        // but I need to understand the exploit better to determine if this is even necessary
+        // or if this vulnerability can only be exploited if the first buffer has the flag set.
+	unsigned int flags = BPF_CORE_READ(pipe, bufs, flags);
+        if(flags & PIPE_BUF_FLAG_CAN_MERGE){
+		bpf_printk("FILE CAN_MERGE FLAG FOUND, BLOCKING NEXT READ/WRITE OP");
+		bpf_map_update_elem(&blockme, &pid, &pid, BPF_ANY);
+        }
+	
+        return 0;
+}
+
+SEC("lsm/file_permission")
+int BPF_PROG(patch_dirtypipe, struct file *file, int mask)
+{
+    struct pt_regs *regs;
+    struct task_struct *task;
+    int syscall;
+    struct pipe_inode_info *pipe;
+    unsigned int pipe_flags;
+
+    // check if we have a blocked process
+    unsigned int pid = bpf_get_current_pid_tgid() >> 32;
+    void *ptr = bpf_map_lookup_elem(&blockme, &pid);
+    int checkme = 0;
+    if (ptr){
+        checkme = *(int *)ptr;
+	if(checkme == pid){
+            bpf_map_delete_elem(&blockme, &pid);
+	    return -EPERM;
+	}
+    }
+
+    // use pattern to get syscall
+    task = bpf_get_current_task_btf();
+    regs = (struct pt_regs *) bpf_task_pt_regs(task);
+    syscall = regs->orig_ax;
+
+    // ignore all non-splice syscall
+    if (syscall != SPLICE_SYSCALL){
+	    return 0;
+    }
+
+    // get the file descriptor of the potential pipe
+    unsigned long fd_out = PT_REGS_PARM3_CORE(regs);
+    unsigned long out_off = PT_REGS_PARM4_CORE(regs); //TODO check if this is NULL before continuing, all pipes must have this as NULL.
+    unsigned long size = PT_REGS_PARM5_CORE(regs);
+    struct files_struct *files;
+    struct fdtable *fdt;
+    unsigned int max_fds;
+
+    files = BPF_CORE_READ(task, files);
+	if(!files) {
+	    return 0;
+    }
+
+    fdt = BPF_CORE_READ(files, fdt);
+	if(!fdt) {
+		return 0;
+    }
+	
+
+    // Verify fd is open using open_fds bitmap
+    // omitted as I don't think it's important and can probably be removed. 
+	
+    max_fds = BPF_CORE_READ(fdt, max_fds);
+    if (fd_out < 0 || fd_out >= max_fds) {
+        return 0; 
+    }
