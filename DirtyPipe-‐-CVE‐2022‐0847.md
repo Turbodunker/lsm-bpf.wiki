@@ -159,15 +159,17 @@ int BPF_PROG(patch_dirtypipe, struct file *file, int mask)
 ### Without patch_dirtypipe loaded
  Performance counter stats for './bench':
 
-             79.39 msec task-clock                #    0.983 CPUs utilized          
-                 8      context-switches          #  100.763 /sec                   
+             79.10 msec task-clock                #    0.980 CPUs utilized          
+                 5      context-switches          #   63.213 /sec                   
                  0      cpu-migrations            #    0.000 /sec                   
-                55      page-faults               #  692.749 /sec                                                                
+                54      page-faults               #  682.700 /sec                                                              
                  0      L1-dcache-loads           #    0.000 /sec                   
-                 0      L1-dcache-load-misses     #    0.00% of all L1-dcache accesses                                            
-       0.080787472 seconds time elapsed
+                 0      L1-dcache-load-misses     #    0.00% of all L1-dcache accesses                                       
+       0.080716163 seconds time elapsed
        0.000000000 seconds user
-       0.080634000 seconds sys
+       0.080513000 seconds sys
+
+
 
 
 
