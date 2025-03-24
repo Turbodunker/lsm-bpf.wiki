@@ -11,30 +11,48 @@ I thought of a solution that checks for the PIPE_BUF_FLAG_CAN_MERGE on at least 
 
 A long time was spent wondering why the pipe passed to the splice call in the poc did not have the flag set. Later I found out that because the pipe is empty at the time the file_permission hook is triggered, there are no active buffers, and therefore the flag is not set. Since there is no lsm hook for checking context after the syscall(there is an annoying trend of lsm hooks only being set at the start of a given operation, but not right after it's completed...), I had to use a tracepoint function for sys_exit_splice. At this point, the pipe has 1 byte in it, so one buffer is active with the flag set. I had to use two maps: values(pid, pipe) and blockme(pid, pid). The first map is updated at the end of file_permission hook in the case of a splice syscall. We record the pid(should probably use tgid instead of pid, so one cannot fork to a new process id after the splice syscall), and return 0. Then when the syscall is about to exit, we lookup the pid and retrieve the pointer to the pipe and check the first buffers flags. If this is CAN_MERGE, then we put the pid in the blockme map. The next time file_permission hook is triggered we check(in fact we always check this as the first part of file_permission hook), if the this tasks pid is in the blockme map. We remove the pid from the map and block the operation. Unfortunatly this does not print a message "operation not permitted" to user-space, I have no clue why. The follow is the code 
 ```c
+struct {
+ __uint(type, BPF_MAP_TYPE_HASH);
+ __uint(max_entries, MAX_ENTRIES);
+ __type(key, unsigned int);
+ __type(value, unsigned long);
+ __uint(pinning, LIBBPF_PIN_BY_NAME);
+} values SEC(".maps");
+
+struct {
+ __uint(type, BPF_MAP_TYPE_HASH);
+ __uint(max_entries, MAX_ENTRIES);
+ __type(key, unsigned int);
+ __type(value, unsigned int);
+} blockme SEC(".maps");
+
+
+
 SEC("tracepoint/syscalls/sys_exit_splice")
 int trace_splice_exit(struct trace_event_raw_sys_exit *ctx){
-
-        // get process id (should be thread group id)
 	unsigned int pid = bpf_get_current_pid_tgid() >> 32; 
-	
-        // lookup returns a pointer, so double pointer... there may be an easier way, but this works
+	bpf_printk("FILE in sys_exit_splice from %u", pid);
 	struct pipe_inode_info **pipe_ptr = bpf_map_lookup_elem(&values, &pid);
 	if (!pipe_ptr || !*pipe_ptr) {
 	    bpf_printk("FILE no pipe_inode_info pointer");
 	    return 0;
 	}
+	
 	struct pipe_inode_info *pipe = *pipe_ptr;
-
-        // check only the flags of the first buffer. It's possible to check for each buffer
-        // but I need to understand the exploit better to determine if this is even necessary
-        // or if this vulnerability can only be exploited if the first buffer has the flag set.
+	unsigned int head = BPF_CORE_READ(pipe, head);
+	unsigned int tail = BPF_CORE_READ(pipe, tail);
+	unsigned int ring_size = BPF_CORE_READ(pipe, ring_size);
+	bpf_printk("FILE head: %u", head);
+	bpf_printk("FILE tail: %u", tail);
+	bpf_printk("FILE ring: %u", ring_size);
 	unsigned int flags = BPF_CORE_READ(pipe, bufs, flags);
-        if(flags & PIPE_BUF_FLAG_CAN_MERGE){
+	bpf_printk("FILE flags: %u", flags);
+	if(flags & PIPE_BUF_FLAG_CAN_MERGE){
 		bpf_printk("FILE CAN_MERGE FLAG FOUND, BLOCKING NEXT READ/WRITE OP");
 		bpf_map_update_elem(&blockme, &pid, &pid, BPF_ANY);
-        }
+	}
 	
-        return 0;
+	return 0;
 }
 
 SEC("lsm/file_permission")
@@ -44,53 +62,45 @@ int BPF_PROG(patch_dirtypipe, struct file *file, int mask)
     struct task_struct *task;
     int syscall;
     struct pipe_inode_info *pipe;
-    unsigned int pipe_flags;
 
-    // check if we have a blocked process
-    unsigned int pid = bpf_get_current_pid_tgid() >> 32;
-    void *ptr = bpf_map_lookup_elem(&blockme, &pid);
-    int checkme = 0;
-    if (ptr){
-        checkme = *(int *)ptr;
-	if(checkme == pid){
-            bpf_map_delete_elem(&blockme, &pid);
-	    return -EPERM;
-	}
-    }
-
-    // use pattern to get syscall
     task = bpf_get_current_task_btf();
     regs = (struct pt_regs *) bpf_task_pt_regs(task);
     syscall = regs->orig_ax;
 
-    // ignore all non-splice syscall
+
+    unsigned int pid = bpf_get_current_pid_tgid() >> 32;
+    void *ptr = bpf_map_lookup_elem(&blockme, &pid);
+    int checkme = 0;
+	if (ptr) {
+		checkme = *(int *)ptr;
+		if(checkme == pid){
+			bpf_map_delete_elem(&blockme, &pid);
+			return -EPERM;
+		}
+	}
+
     if (syscall != SPLICE_SYSCALL){
 	    return 0;
     }
 
-    // get the file descriptor of the potential pipe
     unsigned long fd_out = PT_REGS_PARM3_CORE(regs);
-    unsigned long out_off = PT_REGS_PARM4_CORE(regs); //TODO check if this is NULL before continuing, all pipes must have this as NULL.
-    unsigned long size = PT_REGS_PARM5_CORE(regs);
     struct files_struct *files;
     struct fdtable *fdt;
     unsigned int max_fds;
 
     files = BPF_CORE_READ(task, files);
 	if(!files) {
-	    return 0;
+		return 0;
     }
 
     fdt = BPF_CORE_READ(files, fdt);
 	if(!fdt) {
 		return 0;
     }
-	
 
-    // Verify fd is open using open_fds bitmap
-    // omitted as I don't think it's important and can probably be removed. 
-	
-    max_fds = BPF_CORE_READ(fdt, max_fds);
+	// The verifier must be pleased	
+	max_fds = BPF_CORE_READ(fdt, max_fds);
+	bpf_printk("MAX: %lu", max_fds);	
     if (fd_out < 0 || fd_out >= max_fds) {
         return 0; 
     }
@@ -98,46 +108,39 @@ int BPF_PROG(patch_dirtypipe, struct file *file, int mask)
     struct file **fd_array = BPF_CORE_READ(fdt, fd);  // Fetch fd array pointer
     if (!fd_array){
         return 0;
-    }
+	}
 	
-    struct file *target_file = NULL;
-    if (!(fd_out > 0 && fd_out <= max_fds)){
-	bpf_printk("FILE FD OUT OF BOUNDS");
-	return 0;
-    }
-    bpf_core_read(&target_file, sizeof(target_file), &fd_array[fd_out]); //BPF_CORE_READ(macro that chains these) complains if only one argumnet
+	struct file *target_file = NULL;
+	if (!(fd_out > 0 && fd_out <= max_fds)){
+		bpf_printk("FILE FD OUT OF BOUNDS");
+		return 0;
+	}
+	bpf_core_read(&target_file, sizeof(target_file), &fd_array[fd_out]);
 
-    if(!target_file) {
-	bpf_printk("FILE NOT FOUND");
-	return 0;
-    }
-
-    // Verify this is actually a pipe file Option 1
-    struct inode *inode = BPF_CORE_READ(target_file, f_inode);
-    if (!inode) {
-        bpf_printk("FILE PIPE NOT FOUND fd: %d", fd_out);
-        return 0;
-    }	
-    // Check if the inode is a pipe
-    // S_IFIFO (named pipe/FIFO): 0x1000
-    unsigned short mode = BPF_CORE_READ(inode, i_mode);
-    if ((mode & S_IFMT) != S_IFIFO) {
-        bpf_printk("FILE FD %lu is not a pipe/FIFO (mode: %x)", fd_out, mode);
-        return 0;
+	if(!target_file) {
+		bpf_printk("FILE NOT FOUND");
+		return 0;
     }
 
-    // Verify this is actually a pipe file Option 2
+      
     pipe = BPF_CORE_READ(target_file, f_inode, i_pipe);
 	if(!pipe) {
-	    bpf_printk("FILE PIPE NOT FOUND");
-	    return 0;
+		bpf_printk("FILE PIPE NOT FOUND");
+		return 0;
     }
+    int ret = bpf_map_update_elem(&values, &pid, &pipe, BPF_ANY);
 
-    // Keep track of this pipe_inode_info struct so we can check the flags at the end of splice
-    bpf_map_update_elem(&values, &pid, &pipe, BPF_ANY);
+	if(ret < 0){
+		bpf_printk("Values map is full! Reboot recommended\n");
+		return -EPERM;
+	}
+
 
     return 0;
 }
+
+char LICENSE[] SEC("license") = "GPL";
+
 ```
 
 
@@ -249,7 +252,7 @@ int main(int argc, char **argv)
 ```
 
 
-The output of perf can be seen below, both with and 
+The output of perf can be seen below, both with and without loading the program, as well as a case where the values map is almost full(when the program is loaded). 
 
 ### With patch_dirtypipe loaded:
  Performance counter stats for './bench':
