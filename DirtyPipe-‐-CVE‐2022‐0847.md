@@ -94,3 +94,48 @@ int BPF_PROG(patch_dirtypipe, struct file *file, int mask)
     if (fd_out < 0 || fd_out >= max_fds) {
         return 0; 
     }
+
+    struct file **fd_array = BPF_CORE_READ(fdt, fd);  // Fetch fd array pointer
+    if (!fd_array){
+        return 0;
+    }
+	
+    struct file *target_file = NULL;
+    if (!(fd_out > 0 && fd_out <= max_fds)){
+	bpf_printk("FILE FD OUT OF BOUNDS");
+	return 0;
+    }
+    bpf_core_read(&target_file, sizeof(target_file), &fd_array[fd_out]); //BPF_CORE_READ(macro that chains these) complains if only one argumnet
+
+    if(!target_file) {
+	bpf_printk("FILE NOT FOUND");
+	return 0;
+    }
+
+    // Verify this is actually a pipe file Option 1
+    struct inode *inode = BPF_CORE_READ(target_file, f_inode);
+    if (!inode) {
+        bpf_printk("FILE PIPE NOT FOUND fd: %d", fd_out);
+        return 0;
+    }	
+    // Check if the inode is a pipe
+    // S_IFIFO (named pipe/FIFO): 0x1000
+    unsigned short mode = BPF_CORE_READ(inode, i_mode);
+    if ((mode & S_IFMT) != S_IFIFO) {
+        bpf_printk("FILE FD %lu is not a pipe/FIFO (mode: %x)", fd_out, mode);
+        return 0;
+    }
+
+    // Verify this is actually a pipe file Option 2
+    pipe = BPF_CORE_READ(target_file, f_inode, i_pipe);
+	if(!pipe) {
+	    bpf_printk("FILE PIPE NOT FOUND");
+	    return 0;
+    }
+
+    // Keep track of this pipe_inode_info struct so we can check the flags at the end of splice
+    bpf_map_update_elem(&values, &pid, &pipe, BPF_ANY);
+
+    return 0;
+}
+```
