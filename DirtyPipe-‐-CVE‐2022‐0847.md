@@ -145,22 +145,13 @@ int BPF_PROG(patch_dirtypipe, struct file *file, int mask)
 
 ### With patch_dirtypipe loaded:
  Performance counter stats for './bench':
-
              78.84 msec task-clock                #    0.980 CPUs utilized          
                 16      context-switches          #  202.945 /sec                   
                  0      cpu-migrations            #    0.000 /sec                   
-                56      page-faults               #  710.307 /sec                   
-   <not supported>      cycles                                                      
-   <not supported>      instructions                                                
-   <not supported>      branches                                                    
-   <not supported>      branch-misses                                               
+                56      page-faults               #  710.307 /sec                                                              
                  0      L1-dcache-loads           #    0.000 /sec                   
-                 0      L1-dcache-load-misses     #    0.00% of all L1-dcache accesses
-   <not supported>      LLC-loads                                                   
-   <not supported>      LLC-load-misses                                             
-
+                 0      L1-dcache-load-misses     #    0.00% of all L1-dcache accesses                                        
        0.080446544 seconds time elapsed
-
        0.004001000 seconds user
        0.076037000 seconds sys
 
@@ -170,18 +161,10 @@ int BPF_PROG(patch_dirtypipe, struct file *file, int mask)
              79.39 msec task-clock                #    0.983 CPUs utilized          
                  8      context-switches          #  100.763 /sec                   
                  0      cpu-migrations            #    0.000 /sec                   
-                55      page-faults               #  692.749 /sec                   
-   <not supported>      cycles                                                      
-   <not supported>      instructions                                                
-   <not supported>      branches                                                    
-   <not supported>      branch-misses                                               
+                55      page-faults               #  692.749 /sec                                                                
                  0      L1-dcache-loads           #    0.000 /sec                   
-                 0      L1-dcache-load-misses     #    0.00% of all L1-dcache accesses
-   <not supported>      LLC-loads                                                   
-   <not supported>      LLC-load-misses                                             
-
+                 0      L1-dcache-load-misses     #    0.00% of all L1-dcache accesses                                            
        0.080787472 seconds time elapsed
-
        0.000000000 seconds user
        0.080634000 seconds sys
 
