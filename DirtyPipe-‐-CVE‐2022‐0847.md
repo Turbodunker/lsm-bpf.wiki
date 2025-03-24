@@ -145,6 +145,7 @@ int BPF_PROG(patch_dirtypipe, struct file *file, int mask)
 
 ### With patch_dirtypipe loaded:
  Performance counter stats for './bench':
+
              78.84 msec task-clock                #    0.980 CPUs utilized          
                 16      context-switches          #  202.945 /sec                   
                  0      cpu-migrations            #    0.000 /sec                   
