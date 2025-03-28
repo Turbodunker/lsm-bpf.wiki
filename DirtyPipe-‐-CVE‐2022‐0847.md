@@ -126,17 +126,20 @@ the system is running applications using splice for pipe buffers with the first
 pipe buffer should be able to have the PIPE_BUF_FLAG_CAN_MERGE flag set. 
 If applications needs to write to the pipe, filling it up, and then drain it 
 again completely before using it in a splice call, then this solution will not
-enable that. Furthermore the the BPF program only checks the flags of the first
+enable that. Furthermore the BPF program only checks the flags of the first
 pipe buffer, and I have not gone in-depth with the possibility of skipping the 
 first pipe buffer, and only have the flag set on remaining pipe buffers, which 
-should in theory still enable this exploit. Another important caveat is that the
+should in theory still enable this exploit, so this poc assumes that any attempt to exploit the vulnerability, will include the flag on at least the first pipe buffer. 
+
+Another important caveat is that the
 values map never deletes any entries, i.e. PID's associated with a
 pipe_inode_info struct. This may be handled with another tracepoint just before
 a process exits/is killed, that deletes the current pid from the values map,
 but I have not investigated this due to time constraints. Currently the program simply throws an error if there are recorded
 more than 10240 pids, and then recommends to reboot, as pinned maps are not
-persistent through reboots. This is added to avoid enabling a fork-bomb-like
-workaround. The tgid could also be used instead of pid to save some space in the
+persistent through reboots. This is added to prevent a fork-bomb-like
+workaround, ie. if userspace spawns 10241 exploit-processes then one of them should work. 
+The tgid could also be used instead of pid to save some space in the
 values map, but this has not been tested due to time-constraints. Since both
 maps are hash-maps there is not expected to be significant performance loss as
 the size of the map increases, which is also reflected in the performance
