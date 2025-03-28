@@ -158,7 +158,7 @@ These three syscalls are made in a loop with 1000 iterations, where we transport
 1MB via two splice calls , and read 4kb of data from an arbitrary file, at each
 iteration. 
 I argue this is a representative workload as we trigger the file_permission hook
-many times(at least 3k times), and this the where most of the code inserted. Furthermore it contains two splice calls at each iteration of the loop, where one executes all instructions, while the other returns earlier. It also shows how the splice syscall can still be used for some use-cases, while the BPF program is loaded. 
+many times(at least 3k times), and this the where most of the code is inserted. Furthermore it contains two splice calls at each iteration of the loop, where one executes all instructions, while the other returns earlier. It also shows how the splice syscall can still be used for some use-cases, while the BPF program is loaded. 
 
 
 ```c
@@ -278,7 +278,7 @@ and I'd argue it's so slight to not warrent further investigation. Notably
 there is no user-space time recorded without the case without the BPF program 
 loaded. This is likely due to the BPF program using a user-space program to load
 it and communicate with the hook-points.
-The bench program uses the low-level versions of open/read and there no CPU intensive operations in the benchmark itself, which is intentional as this program is
+The bench program uses the low-level versions of open/read and there are no CPU intensive operations in the benchmark itself, which is intentional as this program is
 concerned with file I/O operations. Lastly the below output shows that the 
 execution time is faster with the BPF program loaded and many more
 context-switches. This however is a difference of ~0.0003 seconds, but it's 
